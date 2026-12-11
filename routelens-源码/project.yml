@@ -18,6 +18,9 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: RouteLens
+        excludes:
+          - "routelens-源码"
+          - "routelens-源码/**"
     info:
       path: RouteLens/Info.plist
       properties:
@@ -34,6 +37,7 @@ targets:
         LSApplicationQueriesSchemes:
           - iosamap
           - amapuri
+        NSLocationWhenInUseUsageDescription: 用来把你当前位置填成起点，只在本机使用，不上传。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wuyuzn.routelens
