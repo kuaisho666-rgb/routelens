@@ -215,6 +215,33 @@ final class AmapClient {
         }
     }
 
+    // MARK: - 关键字搜索（选点用）
+
+    func searchPlace(_ keyword: String, city: String = "") async throws -> [POI] {
+        var url = "https://restapi.amap.com/v3/place/text"
+            + "?key=\(key)"
+            + "&keywords=\(Self.esc(keyword))"
+            + "&offset=20&page=1&extensions=base"
+        if !city.isEmpty { url += "&city=\(Self.esc(city))" }
+        let obj = try await get(url)
+        return J.list(obj["pois"]).compactMap { p in
+            guard let c = Self.parseLocation(J.str(p["location"])) else { return nil }
+            let name = J.str(p["name"])
+            guard !name.isEmpty else { return nil }
+            return POI(name: name, coord: c, address: J.str(p["address"]))
+        }
+    }
+
+    /// 逆地理：把坐标换成一个能看懂的地址（定位当前位置用）
+    func regeoPlace(_ coord: Coord) async throws -> ResolvedPlace {
+        let url = "https://restapi.amap.com/v3/geocode/regeo?key=\(key)&location=\(coord.param)&extensions=base"
+        let obj = try await get(url)
+        let re = J.dict(obj["regeocode"])
+        let name = J.str(re["formatted_address"])
+        guard !name.isEmpty else { throw AmapError.notFound }
+        return ResolvedPlace(query: name, name: name, coord: coord, level: "坐标", address: name)
+    }
+
     // MARK: - 逆地理编码（补终点区县）
 
     func regeoDistrict(_ coord: Coord) async throws -> CityInfo {
@@ -227,14 +254,4 @@ final class AmapClient {
         return CityInfo(name: J.str(ac["district"]), adcode: code)
     }
 
-    // MARK: - 天气
-
-    /// 高德预报：未来 4 天，区县级
-    func forecast(adcode: String) async throws -> [[String: Any]] {
-        let url = "https://restapi.amap.com/v3/weather/weatherInfo?key=\(key)&city=\(adcode)&extensions=all"
-        let obj = try await get(url)
-        let forecasts = J.list(obj["forecasts"])
-        guard let first = forecasts.first else { return [] }
-        return J.list(first["casts"])
-    }
 }
