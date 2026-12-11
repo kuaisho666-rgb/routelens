@@ -58,36 +58,49 @@ struct DetailView: View {
                                         .font(.caption2).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "checkmark.circle")
-                                    .foregroundStyle(.secondary)
+                                if store.chosenWaypoint?.id == poi.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                                } else {
+                                    Image(systemName: "circle").foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
                     }
                 }
             } header: {
-                Text("途经点（在 App 里钉住这条路）")
+                Text("途经点")
             } footer: {
-                Text("只认分歧段上的点；走廊中段的服务区首选 —— 必然在主线上、零绕行。验证标准是里程与收费两个数都对上。别人的卡点不能照抄，每次自己跑一遍。")
+                Text("点一个候选会立刻用 waypoints 重算验证：里程和收费两个数都对上，才算这条路线真的钉住了，选中后可直接带去高德。")
                     .font(.caption2)
             }
 
-            Section("落地到高德") {
+            Section {
                 Button {
-                    AppLink.openInAmap(origin: store.resolvedOrigin?.coord,
-                                       dest: store.resolvedDest?.coord,
-                                       destName: store.resolvedDest?.name ?? "")
+                    AppLink.open(origin: store.resolvedOrigin?.coord,
+                                 dest: store.resolvedDest?.coord,
+                                 destName: store.resolvedDest?.name ?? "",
+                                 via: store.chosenWaypoint?.coord)
                 } label: {
-                    Label("在高德地图里打开这条路线", systemImage: "map")
+                    Label(store.chosenWaypoint == nil ? "在高德打开（起终点）" : "在高德打开（带途经点）",
+                          systemImage: "arrow.up.forward.app")
                 }
 
-                if let poi = store.waypointCandidates.first {
+                if let wp = store.chosenWaypoint {
                     Button {
-                        UIPasteboard.general.string = poi.coord.param
+                        UIPasteboard.general.string = wp.coord.param
                     } label: {
-                        Label("复制首个候选途经点坐标", systemImage: "doc.on.doc")
+                        Label("复制途经点坐标 \(wp.coord.param)", systemImage: "doc.on.doc")
                     }
+                    Text("高德有时会忽略 via 自己重算。到 App 里核对总里程 \(String(format: "%.0f", option.path.km)) km / 收费 \(String(format: "%.0f", option.path.tolls)) 元，对不上就手动搜「\(wp.name)」加上。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("落地到高德")
+            } footer: {
+                Text("高德不会把备选路线主动摆出来。要它走这条，只能靠途经点钉住。")
+                    .font(.caption2)
             }
         }
         .navigationTitle(option.isCheapest ? "最便宜这条" : option.title)
