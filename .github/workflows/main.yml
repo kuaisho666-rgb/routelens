@@ -1,0 +1,59 @@
+name: build-unsigned-ipa
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: routelens-源码
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build archive (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project RouteLens.xcodeproj \
+            -scheme RouteLens \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/RouteLens.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO
+
+      - name: Pack into .ipa
+        run: |
+          set -e
+          mkdir -p build/Payload
+          cp -R build/RouteLens.xcarchive/Products/Applications/RouteLens.app build/Payload/
+          cd build
+          zip -qry RouteLens.ipa Payload
+          ls -lh RouteLens.ipa
+
+      - name: Upload ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: RouteLens-ipa
+          path: routelens-源码/build/RouteLens.ipa
+          retention-days: 30
