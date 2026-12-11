@@ -11,25 +11,29 @@ final class Store: ObservableObject {
     // 输入
     @Published var originText: String = ""
     @Published var destText: String = ""
-    @Published var departDate: Date = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+    /// 选中的策略，默认跑这四档
+    @Published var selected: Set<Int> = [32, 33, 1, 36]
 
     // 输出
     @Published var resolvedOrigin: ResolvedPlace?
     @Published var resolvedDest: ResolvedPlace?
     @Published var options: [RouteOption] = []
-    @Published var weatherRows: [WeatherRow] = []
-    @Published var weatherOutOfWindow: Bool = false
-    @Published var weatherWindow: [String] = []
+
+    /// 从搜索/定位选中的点，跑的时候直接用，不再去 geocode
+    @Published var originPick: ResolvedPlace?
+    @Published var destPick: ResolvedPlace?
 
     // 途经点
     @Published var waypointCandidates: [POI] = []
     @Published var waypointOptionID: UUID?
     @Published var verifyText: String?
+    @Published var chosenWaypoint: POI?
 
     // 状态
     @Published var loading: Bool = false
     @Published var statusText: String = ""
     @Published var errorMessage: String?
+    @Published var lastRunAt: Date?
 
     init() {
         self.apiKey = UserDefaults.standard.string(forKey: "amapKey") ?? ""
@@ -42,17 +46,47 @@ final class Store: ObservableObject {
         UserDefaults.standard.set(trimmed, forKey: "amapKey")
     }
 
-    var dateString: String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
-        f.dateFormat = "yyyy-MM-dd"
-        return f.string(from: departDate)
+    // MARK: - 选点
+
+    func pick(_ place: ResolvedPlace, asOrigin: Bool) {
+        if asOrigin {
+            originText = place.name
+            originPick = place
+        } else {
+            destText = place.name
+            destPick = place
+        }
+    }
+
+    /// 定位当前位置 → 逆地理换成看得懂的地址
+    func useCurrentLocation(_ coord: Coord, asOrigin: Bool) async {
+        guard !apiKey.isEmpty else {
+            errorMessage = "先填高德 Key"
+            return
+        }
+        let client = AmapClient(key: apiKey)
+        if let place = try? await client.regeoPlace(coord) {
+            pick(place, asOrigin: asOrigin)
+        } else {
+            let raw = ResolvedPlace(query: coord.param, name: coord.param, coord: coord, level: "坐标", address: "")
+            pick(raw, asOrigin: asOrigin)
+        }
     }
 
     var cheapest: RouteOption? { options.first { $0.isCheapest } }
+    var fastest: RouteOption? { options.first { $0.isFastest } }
 
-    // MARK: - 主流程
+    /// 最快的耗时（分钟），用于算「每小时省多少」
+    var baselineMinutes: Double { fastest?.path.minutes ?? 0 }
+
+    var updatedText: String {
+        guard let d = lastRunAt else { return "" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f.string(from: d)
+    }
+
+    // MARK: - 主流程（可反复调用 = 实时刷新）
 
     func run() async {
         errorMessage = nil
@@ -65,29 +99,44 @@ final class Store: ObservableObject {
             errorMessage = "起点和终点都要填"
             return
         }
+        guard !selected.isEmpty else {
+            errorMessage = "至少选一个策略"
+            return
+        }
 
         loading = true
         options = []
-        weatherRows = []
         waypointCandidates = []
         verifyText = nil
+        chosenWaypoint = nil
 
         do {
             let client = AmapClient(key: apiKey)
 
             statusText = "定位起点…"
-            let o = try await client.resolve(originText)
+            let o: ResolvedPlace
+            if let p = originPick, p.query == originText {
+                o = p
+            } else {
+                o = try await client.resolve(originText)
+            }
             resolvedOrigin = o
             try? await Task.sleep(nanoseconds: 350_000_000)
 
             statusText = "定位终点…"
-            let d = try await client.resolve(destText)
+            let d: ResolvedPlace
+            if let p = destPick, p.query == destText {
+                d = p
+            } else {
+                d = try await client.resolve(destText)
+            }
             resolvedDest = d
             try? await Task.sleep(nanoseconds: 350_000_000)
 
             var all: [RouteOption] = []
-            for s in [32, 1, 35, 36] {
-                statusText = "枚举 strategy=\(s)…"
+            // 32 推荐 / 33 躲避拥堵 / 1 费用优先 / 36 少收费 / 35 不走高速
+            for s in selected.sorted() {
+                statusText = "枚举 \(strategyLabel(s))…"
                 let paths = try await client.drivingWithRetry(origin: o.coord, destination: d.coord, strategy: s)
                 for (i, p) in paths.enumerated() {
                     all.append(RouteOption(strategy: s, indexInStrategy: i, path: p))
@@ -102,10 +151,7 @@ final class Store: ObservableObject {
                 if lhs.path.tolls != rhs.path.tolls { return lhs.path.tolls < rhs.path.tolls }
                 return lhs.path.duration < rhs.path.duration
             }
-
-            statusText = "查沿线天气…"
-            await loadWeather(client: client, option: cheapest)
-
+            lastRunAt = Date()
             statusText = ""
         } catch {
             if let le = error as? LocalizedError, let desc = le.errorDescription {
@@ -118,98 +164,38 @@ final class Store: ObservableObject {
         loading = false
     }
 
-    /// 标出最便宜 / 最快
-    private func mark(_ list: inout [RouteOption]) {
-        guard !list.isEmpty else { return }
-        var cheapIdx = 0
-        var fastIdx = 0
-        for i in 1..<list.count {
-            if list[i].path.tolls < list[cheapIdx].path.tolls { cheapIdx = i }
-            if list[i].path.duration < list[fastIdx].path.duration { fastIdx = i }
+    func strategyLabel(_ s: Int) -> String {
+        switch s {
+        case 32: return "高德推荐"
+        case 33: return "躲避拥堵"
+        case 1:  return "费用优先"
+        case 36: return "少收费"
+        case 35: return "不走高速"
+        case 2:  return "常规最快"
+        default: return "策略\(s)"
         }
-        list[cheapIdx].isCheapest = true
-        list[fastIdx].isFastest = true
     }
 
-    // MARK: - 天气
+    /// 标出最快 / 最便宜。
+    /// 「最便宜」只在耗时不超过最快 1.5 倍的方案里选 —— 否则 0 元的十小时国道会被当成最便宜，
+    /// 那是坑，不是省钱。
+    private func mark(_ list: inout [RouteOption]) {
+        guard !list.isEmpty else { return }
 
-    func loadWeather(client: AmapClient, option: RouteOption?) async {
-        weatherRows = []
-        weatherOutOfWindow = false
-        weatherWindow = []
-
-        guard let opt = option else { return }
-
-        // 沿线城市（含终点区县，route 只到地市）
-        var cities = opt.path.corridor
-        if let d = resolvedDest,
-           let extra = try? await client.regeoDistrict(d.coord),
-           !cities.contains(where: { $0.adcode == extra.adcode }) {
-            cities.append(extra)
+        var fastIdx = 0
+        for i in 1..<list.count where list[i].path.duration < list[fastIdx].path.duration {
+            fastIdx = i
         }
-        guard !cities.isEmpty else { return }
+        list[fastIdx].isFastest = true
 
-        // 先查第一个，校验 4 天窗口
-        guard let firstCasts = try? await client.forecast(adcode: cities[0].adcode),
-              !firstCasts.isEmpty else { return }
-
-        weatherWindow = firstCasts.map { J.str($0["date"]) }
-        guard weatherWindow.contains(dateString) else {
-            weatherOutOfWindow = true
-            return
-        }
-
-        var rows: [WeatherRow] = []
-        for (i, c) in cities.enumerated() {
-            if i > 0 { try? await Task.sleep(nanoseconds: 350_000_000) }
-            let casts: [[String: Any]]
-            if i == 0 {
-                casts = firstCasts
-            } else {
-                casts = (try? await client.forecast(adcode: c.adcode)) ?? []
-            }
-            guard let day = casts.first(where: { J.str($0["date"]) == dateString }) else { continue }
-            rows.append(WeatherRow(
-                city: c.name,
-                adcode: c.adcode,
-                day: J.str(day["dayweather"]),
-                night: J.str(day["nightweather"]),
-                tmin: J.int(day["nighttemp"]),
-                tmax: J.int(day["daytemp"]),
-                wind: J.str(day["daywind"]) + J.str(day["daypower"]) + "级"
-            ))
-        }
-
-        // Open-Meteo 交叉核验：给每个城市找坐标，查到的才参与比对
-        var coordMap: [String: Coord] = [:]
-        for (i, r) in rows.enumerated() {
-            if i > 0 { try? await Task.sleep(nanoseconds: 350_000_000) }
-            if let g = try? await client.geocode(r.city + "市政府") {
-                coordMap[r.city] = g.coord
-            } else if let g = try? await client.geocode(r.city) {
-                coordMap[r.city] = g.coord
+        let minDur = list[fastIdx].path.duration
+        var cheapIdx: Int? = nil
+        for i in list.indices where list[i].path.duration <= minDur * 1.5 {
+            if cheapIdx == nil || list[i].path.tolls < list[cheapIdx!].path.tolls {
+                cheapIdx = i
             }
         }
-
-        let order = rows.map { $0.city }.filter { coordMap[$0] != nil }
-        let coords = order.compactMap { coordMap[$0] }
-
-        if !coords.isEmpty,
-           let days = try? await OpenMeteo.daily(coords: coords, date: dateString),
-           days.count == order.count {
-            for (i, city) in order.enumerated() {
-                guard let ri = rows.firstIndex(where: { $0.city == city }) else { continue }
-                rows[ri].omCode = days[i].code
-                rows[ri].omPrecip = days[i].precip
-                rows[ri].omTmin = days[i].tmin
-                rows[ri].omTmax = days[i].tmax
-                let amapSnow = (rows[ri].day + rows[ri].night).contains("雪")
-                let omSnow = OpenMeteo.isSnow(days[i].code)
-                rows[ri].conflict = (amapSnow != omSnow)
-            }
-        }
-
-        weatherRows = rows
+        if let c = cheapIdx { list[c].isCheapest = true }
     }
 
     // MARK: - 途经点候选
@@ -221,6 +207,7 @@ final class Store: ObservableObject {
         statusText = "沿主线搜服务区…"
         waypointCandidates = []
         verifyText = nil
+        chosenWaypoint = nil
         waypointOptionID = option.id
 
         let client = AmapClient(key: apiKey)
@@ -248,7 +235,7 @@ final class Store: ObservableObject {
         loading = false
     }
 
-    /// 硬约束 8：加途经点重算，里程与收费两数都对上才算复现
+    /// 加途经点重算，里程与收费两数都对上才算复现
     func verify(waypoint: POI, for option: RouteOption) async {
         guard !apiKey.isEmpty, let o = resolvedOrigin, let d = resolvedDest else { return }
         loading = true
@@ -268,12 +255,13 @@ final class Store: ObservableObject {
         let dKm = p.km - option.path.km
         let dToll = p.tolls - option.path.tolls
         let ok = abs(dKm) <= 5 && abs(dToll) <= 10
+        if ok { chosenWaypoint = waypoint }
 
         let sign = { (v: Double) -> String in v >= 0 ? "+\(String(format: "%.1f", v))" : String(format: "%.1f", v) }
         verifyText = """
         \(waypoint.name)
         里程 \(String(format: "%.1f", p.km)) km（\(sign(dKm))） 收费 \(String(format: "%.0f", p.tolls)) 元（\(sign(dToll))）
-        \(ok ? "✅ 复现成功，就在高德里手动加这个点" : "⚠️ 对不上：可能选错方向侧，或这个点不在引擎期望的走廊上")
+        \(ok ? "✅ 复现成功，已选中，可直接带去高德" : "⚠️ 对不上：可能选错方向侧，或这个点不在引擎期望的走廊上")
         """
     }
 }
