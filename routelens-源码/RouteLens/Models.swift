@@ -127,26 +127,6 @@ struct POI: Identifiable {
     var distanceToLine: Double = 0
 }
 
-// MARK: - 天气
-
-struct WeatherRow: Identifiable {
-    let id = UUID()
-    var city: String
-    var adcode: String
-    var day: String
-    var night: String
-    var tmin: Int
-    var tmax: Int
-    var wind: String
-    var omCode: Int?
-    var omPrecip: Double?
-    var omTmin: Double?
-    var omTmax: Double?
-    var conflict: Bool = false
-
-    var tempText: String { "\(tmin)~\(tmax)℃" }
-}
-
 // MARK: - 错误
 
 enum AmapError: LocalizedError {
